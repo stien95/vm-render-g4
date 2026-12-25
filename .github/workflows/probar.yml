@@ -1,0 +1,29 @@
+name: probar
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning instalar.sh bin/* lib/comun.sh
+      - shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem windows/*.ps1) {
+            $e = $null; [Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$e) | Out-Null
+            if ($e) { $e; exit 1 }
+          }
+  instalar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalación en Ubuntu limpio (sin gráfica)
+        run: time sudo SIN_GPU=1 ./instalar.sh
+      - name: Repetirla no rompe nada
+        run: time sudo SIN_GPU=1 ./instalar.sh
+      - name: EEVEE arranca (en el procesador)
+        run: |
+          blender --version
+          timeout 300 blender -b --factory-startup --gpu-backend vulkan --python-exit-code 1 --python lib/prueba.py -- /tmp/p.png cualquiera
+          test -s /tmp/p.png

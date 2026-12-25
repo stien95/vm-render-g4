@@ -1,0 +1,10 @@
+#!/bin/bash
+# render-estado [carpeta] : avance, ritmo, gráficas y errores. Sin carpeta, muestra todas las de ~/renders.
+for d in "${@:-$HOME/renders/*}"; do for s in $d; do [ -d "$s/frames" ] || continue
+  n=$(find "$s/frames" -name 'frame_*.png' | wc -l); m=$(find "$s/frames" -name 'frame_*.png' -newermt '-60 seconds' | wc -l)
+  echo "$s: $n fotogramas, $m en el último minuto, $(cat "$s/fin" 2>/dev/null || echo 'sin terminar')"
+  tail -n 2 "$s/render.log" 2>/dev/null
+  cat "$s"/log/*.log 2>/dev/null | tr '\r' '\n' | grep -iE "error|out of memory|traceback|shadow buffer" | sort | uniq -c | sort -rn | head -3
+done; done
+echo "procesos $(pgrep -cx blender) · carga $(cut -d' ' -f1 /proc/loadavg) · disco libre $(df -h "$HOME" | awk 'END{print $4}')"
+nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv,noheader

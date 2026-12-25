@@ -1,0 +1,17 @@
+#!/bin/bash
+# vm-comprobar : hace un render de prueba en cada gráfica y mira versiones.
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/../lib/comun.sh"
+L=$(dirname "$(readlink -f "$0")")/../lib
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+nvidia-smi --query-gpu=index,name,driver_version,memory.free --format=csv,noheader
+blender --version | head -1
+ffmpeg -hide_banner -version | head -1 | cut -d' ' -f1-3
+for g in $(indices_gpu); do
+  # shellcheck disable=SC2046
+  env $(entorno_gpu "$g") blender -b --factory-startup --gpu-backend vulkan --python-exit-code 1 \
+    --python "$L/prueba.py" -- "$T/$g.png" nvidia > "$T/log" 2>&1 || { tail -20 "$T/log"; echo "GPU $g: FALLA"; exit 1; }
+  [ -s "$T/$g.png" ] || { tail -20 "$T/log"; echo "GPU $g: sin imagen"; exit 1; }
+  echo "GPU $g: $(grep GRAFICA "$T/log")"
+done
+echo "TODO BIEN"

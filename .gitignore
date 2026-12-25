@@ -1,0 +1,9 @@
+*.blend
+*.blend1
+*.wav
+*.mp3
+*.mp4
+*.png
+*.log
+__pycache__/
+.env

@@ -1,0 +1,136 @@
+#!/bin/bash
+# Renderiza un .blend con todas las gráficas y monta el MP4. Reanudable: repite el mismo comando.
+set -euo pipefail
+uso() { cat <<'U'
+render-episodio escena.blend [opciones]
+  --salida DIR      carpeta de trabajo (por defecto ~/renders/<nombre del .blend>)
+  --audio WAV       narración; empieza en el primer fotograma de la escena
+  --planos JSON     solo dibuja el set de cada plano (colecciones «Set · …»)
+  --rango A-B       fotogramas (por defecto, los de la escena)
+  --procesos N      procesos por gráfica (por defecto, automático; máximo 14)
+  --escala PCT      porcentaje de resolución (previews)
+  --muestras N      cambia las muestras de la escena (previews)
+  --nvenc           codifica con la gráfica: más rápido, algo peor que x264
+  --crf N           calidad (por defecto 14)
+  --permitir-faltantes   renderiza aunque falten texturas externas
+  --fondo           sigue aunque se corte SSH; míralo con render-estado
+U
+}
+AQUI=$(dirname "$(readlink -f "$0")")
+source "$AQUI/../lib/comun.sh"
+ORIGINALES=("$@")
+BLEND='' SALIDA='' AUDIO='' PLANOS='' RANGO='' PROCESOS='' ESCALA=100 MUESTRAS='' NVENC=0 CRF=14 FALTAN=0 FONDO=0
+while [ $# -gt 0 ]; do case $1 in
+  --salida) SALIDA=$2; shift 2;; --audio) AUDIO=$2; shift 2;; --planos) PLANOS=$2; shift 2;;
+  --rango) RANGO=$2; shift 2;; --procesos) PROCESOS=$2; shift 2;; --escala) ESCALA=$2; shift 2;;
+  --muestras) MUESTRAS=$2; shift 2;; --crf) CRF=$2; shift 2;; --nvenc) NVENC=1; shift;;
+  --permitir-faltantes) FALTAN=1; shift;; --fondo) FONDO=1; shift;; -h|--help) uso; exit 0;;
+  -*) echo "Opción desconocida: $1" >&2; uso; exit 2;; *) BLEND=$1; shift;;
+esac; done
+error() { echo "ERROR: $*" >&2; exit 1; }
+[ -f "$BLEND" ] || { uso; error "no existe el .blend «$BLEND»"; }
+[ -z "$AUDIO" ] || [ -f "$AUDIO" ] || error "no existe el audio $AUDIO"
+[ -z "$PLANOS" ] || [ -f "$PLANOS" ] || error "no existe $PLANOS"
+SALIDA=${SALIDA:-$HOME/renders/$(basename "$BLEND" .blend)}
+mkdir -p "$SALIDA/frames" "$SALIDA/log"; SALIDA=$(readlink -f "$SALIDA")
+
+if [ $FONDO = 1 ]; then
+  args=(); for x in "${ORIGINALES[@]}"; do [ "$x" = --fondo ] || args+=("$x"); done
+  rm -f "$SALIDA/fin"
+  setsid nohup "$0" "${args[@]}" > "$SALIDA/render.log" 2>&1 < /dev/null &
+  echo "En marcha. Estado: render-estado $SALIDA"; exit 0
+fi
+exec 9> "$SALIDA/.candado"; flock -n 9 || error "ya hay un render en $SALIDA"
+rm -f "$SALIDA/fin"
+trap 'c=$?; [ $c = 0 ] || echo "FALLO $c" > "$SALIDA/fin"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
+T0=$SECONDS
+
+# Una carpeta = una configuración: evita mezclar fotogramas de dos versiones.
+CONFIG="blend $(sha256sum "$BLEND" | cut -d' ' -f1)
+planos $([ -z "$PLANOS" ] || sha256sum "$PLANOS" | cut -d' ' -f1)
+escala $ESCALA muestras $MUESTRAS"
+if [ -f "$SALIDA/config" ] && [ "$(cat "$SALIDA/config")" != "$CONFIG" ] && [ -n "$(find "$SALIDA/frames" -name 'frame_*' -print -quit)" ]; then
+  error "$SALIDA tiene fotogramas de otra versión de la escena o de otros ajustes. Usa otra --salida."
+fi
+echo "$CONFIG" > "$SALIDA/config"
+
+# Un corte de la VM puede dejar PNG vacíos o a medias: se borran para repetirlos.
+python3 - "$SALIDA/frames" <<'P'
+import os, sys
+for e in os.scandir(sys.argv[1]):
+    with open(e.path, "rb") as f:
+        f.seek(max(0, e.stat().st_size - 8))
+        entero = f.read(4) == b"IEND"
+    if e.name.startswith("tmp_") or not entero:
+        os.remove(e.path)
+P
+
+blender -b "$BLEND" --python-exit-code 1 --python "$AQUI/../lib/worker.py" -- --info "$SALIDA/info.json" > "$SALIDA/log/info.log" 2>&1 9>&- \
+  || { tail -20 "$SALIDA/log/info.log"; error "Blender no pudo abrir la escena"; }
+dato() { jq -r ".$1" "$SALIDA/info.json"; }
+INI=$(dato inicio) FIN=$(dato fin) FPS=$(dato fps) MOTOR=$(dato motor) ESCENA=$(dato inicio)
+if [ "$(dato 'faltantes|length')" != 0 ]; then
+  echo "Faltan archivos externos (saldrían en magenta):"; jq -r '.faltantes[]' "$SALIDA/info.json" | head -20
+  [ $FALTAN = 1 ] || error "empaqueta la escena (File > External Data > Pack Resources) o usa --permitir-faltantes"
+fi
+if [ -n "$RANGO" ]; then
+  [[ $RANGO =~ ^[0-9]+-[0-9]+$ ]] || error "--rango debe ser A-B"
+  INI=${RANGO%-*} FIN=${RANGO#*-}
+fi
+TOTAL=$((FIN - INI + 1)); [ $TOTAL -gt 0 ] || error "rango vacío"
+
+mapfile -t GPUS < <(indices_gpu); NG=${#GPUS[@]}; [ "$NG" -gt 0 ] || error "no hay gráficas"
+procesos_gpu() {  # límite por CPU, RAM y memoria libre de la gráfica
+  [ -z "$PROCESOS" ] || { echo "$PROCESOS"; return; }
+  local tope=14 v; [ "$MOTOR" = CYCLES ] && tope=2
+  for v in $(($(nproc) / NG / 3)) $(($(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo) / NG / 6)) \
+           $(($(nvidia-smi -i "$1" --query-gpu=memory.free --format=csv,noheader,nounits) / 4000)); do
+    [ "$v" -lt $tope ] && tope=$v; done
+  [ $tope -ge 1 ] || tope=1; echo $tope
+}
+hechos() { local n=0 f; for ((f = INI; f <= FIN; f++)); do [ -s "$SALIDA/frames/$(printf 'frame_%04d.png' "$f")" ] && n=$((n + 1)); done; echo $n; }
+echo "$TOTAL fotogramas ($INI-$FIN), $MOTOR, $FPS fps, $NG gráfica(s); ya hechos: $(hechos)"
+
+EXTRA=(--escala "$ESCALA"); [ -z "$PLANOS" ] || EXTRA+=(--planos "$PLANOS"); [ -z "$MUESTRAS" ] || EXTRA+=(--muestras "$MUESTRAS")
+divisor=1
+for pasada in 1 2 3; do
+  [ "$(hechos)" -lt $TOTAL ] || break
+  rm -rf "${SALIDA:?}/candados"; mkdir "$SALIDA/candados"; pids=()
+  for g in "${GPUS[@]}"; do
+    n=$(($(procesos_gpu "$g") / divisor)); [ $n -ge 1 ] || n=1
+    echo "Pasada $pasada, GPU $g: $n procesos"
+    hilos=$(($(nproc) / NG / n)); [ $hilos -ge 2 ] || hilos=2
+    for ((k = 1; k <= n; k++)); do
+      # shellcheck disable=SC2046
+      env $(entorno_gpu "$g") blender -t $hilos -b "$BLEND" --gpu-backend vulkan --python-exit-code 1 --python "$AQUI/../lib/worker.py" -- \
+        --frames "$SALIDA/frames" --candados "$SALIDA/candados" --inicio "$INI" --fin "$FIN" "${EXTRA[@]}" \
+        > "$SALIDA/log/p${pasada}_g${g}_$k.log" 2>&1 9>&- &
+      pids+=($!)
+    done
+  done
+  for p in "${pids[@]}"; do wait "$p" || echo "Un proceso terminó con error (ver $SALIDA/log)"; done
+  divisor=$((divisor * 2))   # si algo falló por memoria, la siguiente pasada usa la mitad
+done
+H=$(hechos)
+if [ "$H" -lt $TOTAL ]; then
+  grep -hiE "error|out of memory|traceback" "$SALIDA"/log/*.log | sort | uniq -c | sort -rn | head -5
+  error "faltan $((TOTAL - H)) fotogramas"
+fi
+echo "Fotogramas completos en $((SECONDS - T0)) s"
+
+ENTRADA=(-framerate "$FPS" -start_number "$INI" -i "$SALIDA/frames/frame_%04d.png"); PISTA=()
+if [ -n "$AUDIO" ]; then
+  ENTRADA+=(-ss "$(jq -n "($INI - $ESCENA) / ($FPS)")" -i "$AUDIO"); PISTA=(-map 0:v -map 1:a -c:a aac -b:a 256k -ar 48000)
+fi
+if [ $NVENC = 1 ]; then CODEC=(-c:v h264_nvenc -preset p7 -tune hq -rc vbr -cq "$CRF" -b:v 0)
+else CODEC=(-c:v libx264 -preset slow -crf "$CRF"); fi
+ffmpeg -v error -y "${ENTRADA[@]}" "${PISTA[@]}" -frames:v $TOTAL -t "$(jq -n "$TOTAL / ($FPS)")" \
+  -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" "${CODEC[@]}" \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart "$SALIDA/tmp.mp4" 9>&-
+N=$(ffprobe -v error -select_streams v -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$SALIDA/tmp.mp4" | tr -d ',')
+[ "$N" = $TOTAL ] || error "el MP4 tiene $N fotogramas en vez de $TOTAL"
+mv "$SALIDA/tmp.mp4" "$SALIDA/base-clean.mp4"
+(cd "$SALIDA" && sha256sum base-clean.mp4 > base-clean.mp4.sha256)
+echo "OK" > "$SALIDA/fin"
+echo "LISTO en $((SECONDS - T0)) s: $SALIDA/base-clean.mp4"
