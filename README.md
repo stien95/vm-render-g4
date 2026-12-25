@@ -73,6 +73,12 @@ Formato de `--planos`:
 {"planos": [{"f0": 0, "f1": 41, "set": "Plaza"}, {"f0": 42, "f1": 90, "set": "Cocina"}]}
 ```
 
+## Tiempos medidos
+
+- Instalación en Ubuntu 24.04 limpio (GitHub Actions, sin controlador NVIDIA): 26 s. Repetirla: 3 s.
+- EEVEE, 1080×1920, 32 muestras con trazado de rayos: 0,71 s por fotograma con un solo proceso.
+- Con 28 procesos en una `g4-standard-96`, el mismo método renderizó 3441 fotogramas en 6 min 23 s.
+
 ## Coste y seguridad
 
 - La VM es Spot por defecto: más barata, pero Google puede pararla. `-BajoDemanda` lo evita y `-HorasMax 3` la para sola pasado ese tiempo.

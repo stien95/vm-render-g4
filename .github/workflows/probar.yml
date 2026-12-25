@@ -6,7 +6,7 @@ jobs:
   scripts:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: shellcheck -S warning instalar.sh bin/* lib/comun.sh
       - shell: pwsh
         run: |
@@ -17,7 +17,7 @@ jobs:
   instalar:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Instalación en Ubuntu limpio (sin gráfica)
         run: time sudo SIN_GPU=1 ./instalar.sh
       - name: Repetirla no rompe nada

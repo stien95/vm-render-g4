@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Funciones comunes. Se carga con source.
 RAIZ=${RAIZ:-/opt/vm-render-g4}
 indices_gpu() { nvidia-smi --query-gpu=index --format=csv,noheader; }

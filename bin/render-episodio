@@ -42,6 +42,7 @@ if [ $FONDO = 1 ]; then
 fi
 exec 9> "$SALIDA/.candado"; flock -n 9 || error "ya hay un render en $SALIDA"
 rm -f "$SALIDA/fin"
+# shellcheck disable=SC2154
 trap 'c=$?; [ $c = 0 ] || echo "FALLO $c" > "$SALIDA/fin"' EXIT
 trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
 T0=$SECONDS

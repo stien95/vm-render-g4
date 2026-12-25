@@ -43,7 +43,7 @@ try {
     Write-Host "Probando $z..."
     $salida = gcloud compute instances create $Nombre "--zone=$z" @opciones --quiet 2>&1 | Out-String
     if ($LASTEXITCODE -eq 0) { $zona = $z; break }
-    if ($salida -notmatch 'ZONE_RESOURCE_POOL_EXHAUSTED|STOCKOUT|does not have enough resources|currently unavailable|not found in zone|QUOTA|[Qq]uota') { throw $salida }
+    if ($salida -notmatch 'ZONE_RESOURCE_POOL_EXHAUSTED|STOCKOUT|does not have enough resources|currently unavailable|not found in zone|does not exist in zone|QUOTA|[Qq]uota') { throw $salida }
     Write-Host '  sin disponibilidad o sin cuota'
   }
 } finally { Remove-Item $arranque }
